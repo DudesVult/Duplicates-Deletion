@@ -153,6 +153,11 @@ class HashGuiApp:
         ttk.Button(
             bottom_frame, text="Удалить выбранные файлы", command=self.delete_selected
         ).pack(side=tk.RIGHT)
+        ttk.Button(
+            bottom_frame,
+            text="Выбрать все кроме последнего в группе",
+            command=self._select_all_except_last_in_each_group,
+        ).pack(side=tk.RIGHT, padx=(0, 8))
 
     def _on_frame_configure(self, event: tk.Event) -> None:
         # Reset the scroll region to encompass the inner frame
@@ -331,6 +336,13 @@ class HashGuiApp:
                     "<Button-1>",
                     lambda e, path=p_str: self._show_preview(path),
                 )
+
+    def _select_all_except_last_in_each_group(self) -> None:
+        """В каждой группе дубликатов отметить все файлы кроме последнего."""
+        for paths in self.current_duplicates.values():
+            for p_str in paths[:-1]:
+                if p_str in self.file_vars:
+                    self.file_vars[p_str].set(True)
 
     def delete_selected(self) -> None:
         selected_paths = [p for p, var in self.file_vars.items() if var.get()]
