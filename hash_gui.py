@@ -5,9 +5,21 @@ import threading
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
-from typing import Dict, List
+from typing import Dict, List, Optional, Tuple
 
 from hashing import find_duplicates
+
+# Предпросмотр изображений (Pillow опционален)
+try:
+    from PIL import Image
+    from PIL.ImageTk import PhotoImage as PILPhotoImage
+
+    _HAS_PILLOW = True
+except ImportError:
+    _HAS_PILLOW = False
+
+IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp"}
+PREVIEW_MIN_SIZE = 150
 
 
 class HashGuiApp:
@@ -28,6 +40,8 @@ class HashGuiApp:
         self.file_vars: Dict[str, tk.BooleanVar] = {}
 
         self._scan_thread: threading.Thread | None = None
+        self._preview_image_ref: Optional[tk.PhotoImage] = None  # keep reference
+        self._last_preview_path: str = ""
 
         self._build_ui()
 
@@ -87,15 +101,19 @@ class HashGuiApp:
         )
         self.run_button.grid(row=0, column=3, padx=(20, 0))
 
-        # Results area (scrollable)
+        # Results area: list (scrollable) + resizable preview panel
         results_container = ttk.Frame(self.root, padding=(10, 0, 10, 0))
         results_container.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
 
-        self.canvas = tk.Canvas(results_container, borderwidth=0)
+        paned = ttk.PanedWindow(results_container, orient=tk.HORIZONTAL)
+        paned.pack(fill=tk.BOTH, expand=True)
+
+        list_frame = ttk.Frame(paned)
+        paned.add(list_frame, weight=1)
+
+        self.canvas = tk.Canvas(list_frame, borderwidth=0)
         self.results_frame = ttk.Frame(self.canvas)
-        vsb = ttk.Scrollbar(
-            results_container, orient="vertical", command=self.canvas.yview
-        )
+        vsb = ttk.Scrollbar(list_frame, orient="vertical", command=self.canvas.yview)
         self.canvas.configure(yscrollcommand=vsb.set)
 
         vsb.pack(side=tk.RIGHT, fill=tk.Y)
@@ -107,6 +125,23 @@ class HashGuiApp:
 
         self.results_frame.bind("<Configure>", self._on_frame_configure)
         self.canvas.bind("<Configure>", self._on_canvas_configure)
+
+        # Панель предпросмотра (размер меняется перетаскиванием границы)
+        preview_frame = ttk.LabelFrame(paned, text="Предпросмотр", padding=5)
+        paned.add(preview_frame, weight=0)
+        self.preview_frame = preview_frame
+        self.preview_placeholder = ttk.Label(
+            preview_frame,
+            text="Клик по файлу в списке" + ("" if _HAS_PILLOW else "\n(установите Pillow для предпросмотра)"),
+        )
+        self.preview_placeholder.pack(pady=5)
+        self.preview_label = tk.Label(
+            preview_frame,
+            bg="#e0e0e0",
+            relief=tk.SUNKEN,
+        )
+        self.preview_label.pack(fill=tk.BOTH, expand=True, pady=5)
+        preview_frame.bind("<Configure>", self._on_preview_configure)
 
         # Bottom: status and delete button
         bottom_frame = ttk.Frame(self.root, padding=10)
@@ -127,6 +162,14 @@ class HashGuiApp:
         # Resize inner frame to match canvas width
         canvas_width = event.width
         self.canvas.itemconfig(self.canvas_frame, width=canvas_width)
+
+    def _on_preview_configure(self, event: tk.Event) -> None:
+        """При изменении размера панели предпросмотра — перерисовать изображение."""
+        if self._last_preview_path and event.width > 10 and event.height > 10:
+            ext = Path(self._last_preview_path).suffix.lower()
+            if ext in IMAGE_EXTENSIONS and _HAS_PILLOW:
+                size = max(PREVIEW_MIN_SIZE, min(event.width, event.height))
+                self._show_preview(self._last_preview_path, (size, size))
 
     def choose_folder(self) -> None:
         folder = filedialog.askdirectory()
@@ -200,10 +243,53 @@ class HashGuiApp:
             )
         self.run_button.configure(state=tk.NORMAL)
 
+    def _show_preview(self, path: str, max_size: Optional[Tuple[int, int]] = None) -> None:
+        """Показать предпросмотр файла в панели справа (если это изображение)."""
+        self.preview_placeholder.pack(pady=5)
+        self._preview_image_ref = None
+        self.preview_label.config(image="")
+        self._last_preview_path = path
+        if not path:
+            self.preview_placeholder.config(
+                text="Клик по файлу в списке" + ("" if _HAS_PILLOW else "\n(установите Pillow для предпросмотра)")
+            )
+            return
+
+        ext = Path(path).suffix.lower()
+        if ext not in IMAGE_EXTENSIONS:
+            self.preview_placeholder.config(text="Не изображение")
+            return
+
+        if not _HAS_PILLOW:
+            self.preview_placeholder.config(text="Установите Pillow для предпросмотра")
+            return
+
+        if max_size is None:
+            w = self.preview_frame.winfo_width()
+            h = self.preview_frame.winfo_height()
+            size = max(PREVIEW_MIN_SIZE, min(w or PREVIEW_MIN_SIZE, h or PREVIEW_MIN_SIZE))
+            max_size = (size, size)
+        try:
+            img = Image.open(path)
+            resample = getattr(Image, "Resampling", Image).LANCZOS
+            img.thumbnail(max_size, resample)
+            if img.mode == "RGBA":
+                bg = Image.new("RGB", img.size, (255, 255, 255))
+                bg.paste(img, mask=img.split()[-1])
+                img = bg
+            elif img.mode != "RGB":
+                img = img.convert("RGB")
+            self._preview_image_ref = PILPhotoImage(img)
+            self.preview_label.config(image=self._preview_image_ref)
+            self.preview_placeholder.pack_forget()
+        except Exception:  # noqa: BLE001
+            self.preview_placeholder.config(text="Не удалось загрузить изображение")
+
     def clear_results(self) -> None:
         for child in self.results_frame.winfo_children():
             child.destroy()
         self.file_vars.clear()
+        self._show_preview("")  # сбросить превью
 
     def display_results(self) -> None:
         self.clear_results()
@@ -229,12 +315,22 @@ class HashGuiApp:
                 var = tk.BooleanVar(value=False)
                 self.file_vars[p_str] = var
 
+                row_frame = ttk.Frame(self.results_frame)
+                row_frame.pack(anchor="w", padx=20)
                 cb = ttk.Checkbutton(
-                    self.results_frame,
+                    row_frame,
                     text=p_str,
                     variable=var,
                 )
-                cb.pack(anchor="w", padx=20)
+                cb.pack(side=tk.LEFT, anchor="w")
+                row_frame.bind(
+                    "<Button-1>",
+                    lambda e, path=p_str: self._show_preview(path),
+                )
+                cb.bind(
+                    "<Button-1>",
+                    lambda e, path=p_str: self._show_preview(path),
+                )
 
     def delete_selected(self) -> None:
         selected_paths = [p for p, var in self.file_vars.items() if var.get()]
